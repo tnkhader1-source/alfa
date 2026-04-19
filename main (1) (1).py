@@ -694,15 +694,38 @@ class Forecast:
         return int(bal/avg)
     @staticmethod
     def today_projection():
-        """Estimate today's total production based on hours elapsed vs avg of past 7 days same weekday range."""
+        """Return (total_today, rate_per_hour, projected_end_of_day) based on saved records for today.
+
+        Rate is computed against actual elapsed production time — the earliest ``created_at``
+        of today's records — instead of hours since midnight, so early-shift rates are not
+        artificially diluted. Projection extrapolates the remaining hours of an assumed
+        18h active day and never reports a value below what's already produced.
+        """
         rows=fetch_today_summary()
         now=datetime.now()
-        elapsed_h=max(now.hour+now.minute/60.0,0.1)
-        total_today=sum(r[3] for r in rows)
-        # Assume an 18h active day; project linearly
-        rate_per_h=total_today/elapsed_h
-        projected=rate_per_h*min(18,24)
-        return total_today,rate_per_h,int(projected)
+        total_today=sum((r[3] or 0) for r in rows)
+        mid=datetime.combine(now.date(),datetime.min.time())
+        elapsed_midnight=(now-mid).total_seconds()/3600.0
+        # Prefer earliest saved record's created_at as production start
+        start=None
+        for r in rows:
+            ts=r[10] if len(r)>10 else None
+            if not ts: continue
+            try:
+                d=datetime.fromisoformat(str(ts).replace("T"," "))
+            except Exception:
+                try: d=datetime.strptime(str(ts)[:19],"%Y-%m-%d %H:%M:%S")
+                except Exception: continue
+            if d.date()==now.date() and (start is None or d<start): start=d
+        if start is not None:
+            elapsed_h=max((now-start).total_seconds()/3600.0,0.1)
+        else:
+            elapsed_h=max(elapsed_midnight,0.1)
+        rate_per_h=(total_today/elapsed_h) if elapsed_h>0 else 0.0
+        day_length=18
+        remaining=max(0.0,day_length-elapsed_midnight)
+        projected=int(total_today+rate_per_h*remaining)
+        return total_today,rate_per_h,projected
 
 # ══ Toast notifications ══════════════════════════════════════════════════════
 class Toast:
